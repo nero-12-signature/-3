@@ -1,0 +1,161 @@
+
+#include <Adafruit_NeoPixel.h>
+#include <Arduino_RouterBridge.h>
+
+#define MATRIX_COUNT 4
+#define MATRIX_SIZE 25
+#define DELAY_TIME 20000UL  // 20초
+
+// 매트릭스별 핀
+#define LED_PIN_1 6
+#define LED_PIN_2 7
+#define LED_PIN_3 8
+#define LED_PIN_4 9
+
+// 매트릭스 객체 생성
+Adafruit_NeoPixel matrix1(25, 6, NEO_GRB + NEO_KHZ800);
+Adafruit_NeoPixel matrix2(25, 7, NEO_GRB + NEO_KHZ800);
+Adafruit_NeoPixel matrix3(25, 8, NEO_GRB + NEO_KHZ800);
+Adafruit_NeoPixel matrix4(25, 9, NEO_GRB + NEO_KHZ800);
+
+Adafruit_NeoPixel* matrices[4] = {
+    &matrix1,
+    &matrix2,
+    &matrix3,
+    &matrix4
+};
+
+// 카메라에서 받은 데이터
+volatile int incomingStates[4] = {0, 0, 0, 0};
+volatile bool newData = false;
+
+// 현재 매트릭스 상태
+bool occupied[4] = {false, false, false, false};
+
+// 초록색으로 바뀌기까지 대기 중인지 확인
+bool waiting[4] = {false, false, false, false};
+
+// 사람이 사라진 시간 저장
+unsigned long emptyStartTime[4] = {0, 0, 0, 0};
+
+// LED 색상 변경 함수
+void setMatrixColor(int index, bool red) {
+
+    uint32_t color;
+
+    if (red) {
+        color = matrices[index]->Color(255, 0, 0);
+    }
+    else {
+        color = matrices[index]->Color(0, 255, 0);
+    }
+
+    matrices[index]->fill(color);
+    matrices[index]->show();
+}
+
+// Python에서 호출하는 함수
+void setSeatStates(int seat1, int seat2, int seat3, int seat4) {
+
+    incomingStates[0] = seat1;
+    incomingStates[1] = seat2;
+    incomingStates[2] = seat3;
+    incomingStates[3] = seat4;
+
+    newData = true;
+}
+
+void setup() {
+
+    Serial.begin(9600);
+
+    // 매트릭스 초기화
+    for (int i = 0; i < MATRIX_COUNT; i++) {
+
+        matrices[i]->begin();
+        matrices[i]->setBrightness(50);
+
+        // 초기 상태는 초록색
+        matrices[i]->fill(
+            matrices[i]->Color(0, 255, 0)
+        );
+
+        matrices[i]->show();
+    }
+
+    // Bridge 시작
+    Bridge.begin();
+
+    Bridge.provide_safe(
+        "set_seat_states",
+        setSeatStates
+    );
+
+    Serial.println("4개 매트릭스 준비 완료");
+}
+
+void loop() {
+
+    // 새로운 카메라 데이터 처리
+    if (newData) {
+
+        int data[4];
+
+        for (int i = 0; i < MATRIX_COUNT; i++) {
+            data[i] = incomingStates[i];
+        }
+
+        newData = false;
+
+        for (int i = 0; i < MATRIX_COUNT; i++) {
+
+            // 사람이 감지된 경우
+            if (data[i] == 1) {
+
+                waiting[i] = false;
+
+                // 이전에 비어 있었으면 빨간색으로 변경
+                if (!occupied[i]) {
+                    occupied[i] = true;
+                    setMatrixColor(i, true);
+
+                    Serial.print(i + 1);
+                    Serial.println("번 매트릭스 RED");
+                }
+            }
+
+            // 사람이 사라진 경우
+            else if (data[i] == 0) {
+
+                // 처음 빈 상태가 감지된 순간만 시간 기록
+                if (occupied[i] && !waiting[i]) {
+
+                    waiting[i] = true;
+                    emptyStartTime[i] = millis();
+
+                    Serial.print(i + 1);
+                    Serial.println("번 매트릭스 20초 대기 시작");
+                }
+            }
+        }
+    }
+
+    // 20초가 지났는지 매트릭스별 확인
+    for (int i = 0; i < MATRIX_COUNT; i++) {
+
+        if (waiting[i]) {
+
+            if (millis() - emptyStartTime[i] >= DELAY_TIME) {
+
+                waiting[i] = false;
+                occupied[i] = false;
+
+                // 20초 후 초록색
+                setMatrixColor(i, false);
+
+                Serial.print(i + 1);
+                Serial.println("번 매트릭스 GREEN");
+            }
+        }
+    }
+}
